@@ -1,4 +1,4 @@
-"""First project experiment: inspect the Iris dataset."""
+"""First project experiment: inspect the Iris dataset (without this code there is no initialization for exploring the dataset )."""
 import sys
 from pathlib import Path
 
@@ -6,7 +6,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data_loader import load_iris_data  # noqa: E402
-
 
 def main() -> None:
     df = load_iris_data()
@@ -24,7 +23,6 @@ def main() -> None:
 
     print("\nFEATURE SUMMARY")
     print(df.describe().round(2).to_string())
-
-
+    
 if __name__ == "__main__":
     main()
