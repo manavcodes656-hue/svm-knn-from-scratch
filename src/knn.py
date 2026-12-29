@@ -53,3 +53,47 @@ def majority_vote(neighbors, y_train):
     return predicted_class
 
 
+
+class KNNClassifier:
+
+    def __init__(self, k=5, distance_metric=euclidean_distance):
+        self.k = k
+        self.distance_metric = distance_metric
+        self.X_train = None
+        self.y_train = None
+
+    def fit(self, X, y):
+        if len(X) != len(y):
+            raise ValueError("X and y must contain the same number of samples.")
+
+        if self.k < 1 or self.k > len(X):
+            raise ValueError("Invalid value of k.")
+
+        self.X_train = X
+        self.y_train = y
+
+        return self
+
+    def predict(self, X):
+        if self.X_train is None:
+            raise ValueError("Model must be fitted before prediction.")
+
+        predictions = []
+
+        for query_point in X:
+
+            neighbors = get_nearest_neighbors(
+                self.X_train,
+                query_point,
+                self.k,
+                self.distance_metric
+            )
+
+            prediction = majority_vote(
+                neighbors,
+                self.y_train
+            )
+
+            predictions.append(prediction)
+
+        return np.array(predictions)
