@@ -33,3 +33,23 @@ def get_nearest_neighbors(X_train, query_point, k, distance_metric):
     nearest_neighbors = distances[:k]
     return nearest_neighbors
 
+
+from collections import Counter
+
+
+def majority_vote(neighbors, y_train):
+    """
+    Predict the class using majority voting.
+    """
+    neighbor_labels = []
+
+    for distance, index in neighbors:
+        neighbor_labels.append(y_train[index])
+
+    votes = Counter(neighbor_labels)
+
+    predicted_class = votes.most_common(1)[0][0]
+
+    return predicted_class
+
+
