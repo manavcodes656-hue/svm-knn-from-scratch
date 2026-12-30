@@ -50,3 +50,26 @@ class LinearSVM:
         predictions = np.dot(X, self.weights) + self.bias
 
         return np.sign(predictions)
+
+    def calculate_margin(self):
+        """
+        Calculate the width of the margin.
+        """
+        weight_norm = np.linalg.norm(self.weights)
+
+        if weight_norm == 0:
+            raise ValueError("Weights are zero. Train the model first.")
+
+        return 2 / weight_norm
+
+    def identify_support_vectors(self, X, y, tolerance=0.1):
+        """
+        Identify samples close to the margin boundaries.
+        """
+        decision_values = np.dot(X, self.weights) + self.bias
+
+        functional_margins = y * decision_values
+
+        support_mask = functional_margins <= 1 + tolerance
+
+        return X[support_mask], y[support_mask]
