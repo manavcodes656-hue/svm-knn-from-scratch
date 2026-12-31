@@ -1,8 +1,10 @@
+
 import numpy as np
 from src.kernels import linear_kernel
 
 
 class KernelSVM:
+
     def __init__(
         self,
         C=1.0,
@@ -12,6 +14,18 @@ class KernelSVM:
         max_passes=10,
         random_state=42
     ):
+        if C <= 0:
+            raise ValueError("C must be positive.")
+
+        if tolerance <= 0:
+            raise ValueError("Tolerance must be positive.")
+
+        if epsilon <= 0:
+            raise ValueError("Epsilon must be positive.")
+
+        if max_passes < 1:
+            raise ValueError("max_passes must be at least 1.")
+
         self.C = C
         self.kernel = kernel
         self.tolerance = tolerance
@@ -25,167 +39,338 @@ class KernelSVM:
         self.y_train = None
         self.support_vector_indices = None
 
+        # Optimization diagnostics
+        self.n_iter_ = 0
+        self.converged_ = False
+        self.equality_constraint_error_ = None
+        self.max_kkt_violation_ = None
+        self.dual_objective_ = None
+
+        self.is_fitted_ = False
+
     def fit(self, X, y):
+
         X = np.asarray(X, dtype=float)
         y = np.asarray(y, dtype=float)
 
+        # Validate training data
         if X.ndim != 2:
             raise ValueError("X must be a 2D array.")
 
+        if len(X) == 0:
+            raise ValueError("Training data cannot be empty.")
+
         if len(X) != len(y):
-            raise ValueError("X and y must have the same number of samples.")
+            raise ValueError(
+                "X and y must have the same number of samples."
+            )
+
+        if not np.all(np.isfinite(X)):
+            raise ValueError("X contains non-finite values.")
 
         if not np.all(np.isin(y, [-1, 1])):
             raise ValueError("Binary labels must be -1 or +1.")
 
-        if self.C <= 0:
-            raise ValueError("C must be positive.")
+        if len(np.unique(y)) != 2:
+            raise ValueError(
+                "Training data must contain both binary classes."
+            )
 
         n_samples = len(X)
 
-        self.X_train = X
-        self.y_train = y
+        if n_samples < 2:
+            raise ValueError(
+                "At least two training samples are required."
+            )
+
+        self.X_train = X.copy()
+        self.y_train = y.copy()
+
         self.alphas = np.zeros(n_samples)
         self.bias = 0.0
 
-        # Calculate the training kernel matrix.
-        K = self.kernel(X, X)
+        # Calculate and validate kernel matrix
+        K = np.asarray(self.kernel(X, X), dtype=float)
+
+        if K.shape != (n_samples, n_samples):
+            raise ValueError("Invalid kernel matrix shape.")
+
+        if not np.all(np.isfinite(K)):
+            raise ValueError(
+                "Kernel matrix contains non-finite values."
+            )
+
+        if not np.allclose(K, K.T, atol=1e-8):
+            raise ValueError("Kernel matrix must be symmetric.")
 
         rng = np.random.default_rng(self.random_state)
 
         passes = 0
+        iterations = 0
 
+        # Simplified SMO optimization
         while passes < self.max_passes:
+
             num_changed = 0
 
+            # Calculate current predictions and errors
+            predictions = K @ (self.alphas * y) + self.bias
+            errors = predictions - y
+
             for i in range(n_samples):
-                # Prediction error for sample i.
-                prediction_i = np.sum(
-                    self.alphas * y * K[:, i]
-                ) + self.bias
 
-                error_i = prediction_i - y[i]
+                error_i = errors[i]
 
+                # Check KKT condition
                 violates_kkt = (
-                    (y[i] * error_i < -self.tolerance
-                     and self.alphas[i] < self.C)
+                    (
+                        y[i] * error_i < -self.tolerance
+                        and self.alphas[i] < self.C
+                    )
                     or
-                    (y[i] * error_i > self.tolerance
-                     and self.alphas[i] > 0)
+                    (
+                        y[i] * error_i > self.tolerance
+                        and self.alphas[i] > 0
+                    )
                 )
 
                 if not violates_kkt:
                     continue
 
-                # Select a second sample, j.
-                j = rng.integers(0, n_samples - 1)
+                # Select j using maximum error difference
+                candidates = np.arange(n_samples)
+                candidates = candidates[candidates != i]
 
-                if j >= i:
-                    j += 1
+                non_bound = candidates[
+                    (self.alphas[candidates] > 0)
+                    & (self.alphas[candidates] < self.C)
+                ]
 
-                prediction_j = np.sum(
-                    self.alphas * y * K[:, j]
-                ) + self.bias
+                if len(non_bound) > 0:
+                    candidates = non_bound
 
-                error_j = prediction_j - y[j]
+                error_differences = np.abs(
+                    error_i - errors[candidates]
+                )
 
-                alpha_i_old = self.alphas[i]
-                alpha_j_old = self.alphas[j]
+                sorted_indices = np.argsort(
+                    error_differences
+                )[::-1]
 
-                # Calculate the allowed alpha range.
-                if y[i] != y[j]:
-                    L = max(
-                        0,
-                        alpha_j_old - alpha_i_old
+                candidates = candidates[sorted_indices]
+
+                # Try alternative candidates if one cannot update
+                updated = False
+
+                for j in candidates:
+
+                    error_j = errors[j]
+
+                    alpha_i_old = self.alphas[i]
+                    alpha_j_old = self.alphas[j]
+
+                    # Calculate alpha bounds
+                    if y[i] != y[j]:
+
+                        L = max(
+                            0,
+                            alpha_j_old - alpha_i_old
+                        )
+
+                        H = min(
+                            self.C,
+                            self.C + alpha_j_old - alpha_i_old
+                        )
+
+                    else:
+
+                        L = max(
+                            0,
+                            alpha_i_old + alpha_j_old - self.C
+                        )
+
+                        H = min(
+                            self.C,
+                            alpha_i_old + alpha_j_old
+                        )
+
+                    if L == H:
+                        continue
+
+                    # Calculate eta
+                    eta = (
+                        2 * K[i, j]
+                        - K[i, i]
+                        - K[j, j]
                     )
-                    H = min(
-                        self.C,
-                        self.C + alpha_j_old - alpha_i_old
-                    )
-                else:
-                    L = max(
-                        0,
-                        alpha_i_old + alpha_j_old - self.C
-                    )
-                    H = min(
-                        self.C,
-                        alpha_i_old + alpha_j_old
+
+                    if eta >= 0:
+                        continue
+
+                    # Update alpha j
+                    alpha_j_new = (
+                        alpha_j_old
+                        - y[j] * (error_i - error_j) / eta
                     )
 
-                if L == H:
-                    continue
+                    alpha_j_new = np.clip(
+                        alpha_j_new,
+                        L,
+                        H
+                    )
 
-                # Calculate eta.
-                eta = (
-                    2 * K[i, j]
-                    - K[i, i]
-                    - K[j, j]
-                )
+                    if abs(
+                        alpha_j_new - alpha_j_old
+                    ) < self.epsilon:
+                        continue
 
-                if eta >= 0:
-                    continue
+                    # Update alpha i
+                    alpha_i_new = (
+                        alpha_i_old
+                        + y[i] * y[j]
+                        * (alpha_j_old - alpha_j_new)
+                    )
 
-                # Update alpha j.
-                alpha_j_new = (
-                    alpha_j_old
-                    - y[j] * (error_i - error_j) / eta
-                )
+                    # Calculate new bias
+                    b1 = (
+                        self.bias
+                        - error_i
+                        - y[i] * (alpha_i_new - alpha_i_old)
+                        * K[i, i]
+                        - y[j] * (alpha_j_new - alpha_j_old)
+                        * K[i, j]
+                    )
 
-                alpha_j_new = np.clip(alpha_j_new, L, H)
+                    b2 = (
+                        self.bias
+                        - error_j
+                        - y[i] * (alpha_i_new - alpha_i_old)
+                        * K[i, j]
+                        - y[j] * (alpha_j_new - alpha_j_old)
+                        * K[j, j]
+                    )
 
-                if abs(alpha_j_new - alpha_j_old) < self.epsilon:
-                    continue
+                    if 0 < alpha_i_new < self.C:
+                        self.bias = b1
 
-                # Update alpha i.
-                alpha_i_new = (
-                    alpha_i_old
-                    + y[i] * y[j]
-                    * (alpha_j_old - alpha_j_new)
-                )
+                    elif 0 < alpha_j_new < self.C:
+                        self.bias = b2
 
-                # Calculate the two possible bias values.
-                b1 = (
-                    self.bias
-                    - error_i
-                    - y[i] * (alpha_i_new - alpha_i_old) * K[i, i]
-                    - y[j] * (alpha_j_new - alpha_j_old) * K[i, j]
-                )
+                    else:
+                        self.bias = (b1 + b2) / 2
 
-                b2 = (
-                    self.bias
-                    - error_j
-                    - y[i] * (alpha_i_new - alpha_i_old) * K[i, j]
-                    - y[j] * (alpha_j_new - alpha_j_old) * K[j, j]
-                )
+                    # Store updated multipliers
+                    self.alphas[i] = alpha_i_new
+                    self.alphas[j] = alpha_j_new
 
-                if 0 < alpha_i_new < self.C:
-                    self.bias = b1
-                elif 0 < alpha_j_new < self.C:
-                    self.bias = b2
-                else:
-                    self.bias = (b1 + b2) / 2
+                    num_changed += 1
+                    updated = True
 
-                self.alphas[i] = alpha_i_new
-                self.alphas[j] = alpha_j_new
+                    break
 
-                num_changed += 1
+                iterations += 1
+
+                if updated:
+                    # Recalculate errors after the update
+                    predictions = (
+                        K @ (self.alphas * y) + self.bias
+                    )
+
+                    errors = predictions - y
 
             if num_changed == 0:
                 passes += 1
             else:
                 passes = 0
 
-        # Identify actual dual support vectors.
+        self.n_iter_ = iterations
+
+        # Identify dual support vectors
         self.support_vector_indices = np.where(
             self.alphas > self.epsilon
         )[0]
 
+        # Optimization diagnostics
+        self.equality_constraint_error_ = abs(
+            np.dot(self.alphas, y)
+        )
+
+        final_predictions = (
+            K @ (self.alphas * y) + self.bias
+        )
+
+        functional_margins = y * final_predictions
+
+        # Calculate KKT violations
+        violations = np.zeros(n_samples)
+
+        for i in range(n_samples):
+
+            if self.alphas[i] < self.epsilon:
+
+                violations[i] = max(
+                    0,
+                    1 - functional_margins[i]
+                )
+
+            elif self.alphas[i] > self.C - self.epsilon:
+
+                violations[i] = max(
+                    0,
+                    functional_margins[i] - 1
+                )
+
+            else:
+
+                violations[i] = abs(
+                    functional_margins[i] - 1
+                )
+
+        self.max_kkt_violation_ = np.max(violations)
+
+        # Calculate dual objective
+        alpha_y = self.alphas * y
+
+        self.dual_objective_ = (
+            np.sum(self.alphas)
+            - 0.5 * alpha_y @ K @ alpha_y
+        )
+
+        self.converged_ = (
+            self.max_kkt_violation_
+            <= self.tolerance + 1e-7
+        )
+
+        self.is_fitted_ = True
+
         return self
 
     def decision_function(self, X):
+
+        if not self.is_fitted_:
+            raise ValueError(
+                "Model must be fitted before prediction."
+            )
+
         X = np.asarray(X, dtype=float)
 
+        if X.ndim != 2:
+            raise ValueError("X must be a 2D array.")
+
+        if X.shape[1] != self.X_train.shape[1]:
+            raise ValueError(
+                "Input feature count does not match training data."
+            )
+
+        if not np.all(np.isfinite(X)):
+            raise ValueError("X contains non-finite values.")
+
         support_indices = self.support_vector_indices
+
+        if len(support_indices) == 0:
+            raise ValueError(
+                "No support vectors were identified."
+            )
 
         support_X = self.X_train[support_indices]
         support_y = self.y_train[support_indices]
@@ -199,6 +384,7 @@ class KernelSVM:
         )
 
     def predict(self, X):
+
         scores = self.decision_function(X)
 
         return np.where(scores >= 0, 1, -1)
