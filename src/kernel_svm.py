@@ -50,14 +50,15 @@ class KernelSVM:
 
     def fit(self, X, y):
 
+        self.is_fitted_ = False
         X = np.asarray(X, dtype=float)
         y = np.asarray(y, dtype=float)
 
         # Validate training data
-        if X.ndim != 2:
-            raise ValueError("X must be a 2D array.")
+        if X.ndim != 2 or y.ndim != 1:
+            raise ValueError("X must be 2D and y must be 1D.")
 
-        if len(X) == 0:
+        if X.size == 0:
             raise ValueError("Training data cannot be empty.")
 
         if len(X) != len(y):
@@ -103,7 +104,10 @@ class KernelSVM:
         if not np.allclose(K, K.T, atol=1e-8):
             raise ValueError("Kernel matrix must be symmetric.")
 
-        rng = np.random.default_rng(self.random_state)
+        # A small alpha step can still change the margin on a large kernel.
+        # For a valid kernel, |eta| is at most four times the largest diagonal.
+        kernel_scale = max(1.0, np.max(np.diag(K)))
+        epsilon = min(self.epsilon * min(1.0, self.C), self.tolerance / (4 * kernel_scale))
 
         passes = 0
         iterations = 0
@@ -204,24 +208,21 @@ class KernelSVM:
                         - K[j, j]
                     )
 
-                    if eta >= 0:
-                        continue
+                    slope = y[j] * (error_i - error_j)
+                    if eta < 0:
+                        alpha_j_new = np.clip(alpha_j_old - slope / eta, L, H)
+                    else:
+                        # For identical points eta is zero. Compare dual gains
+                        # at the two bounds instead of dividing by zero.
+                        low_step = L - alpha_j_old
+                        high_step = H - alpha_j_old
+                        low_gain = slope * low_step + 0.5 * eta * low_step ** 2
+                        high_gain = slope * high_step + 0.5 * eta * high_step ** 2
+                        if max(low_gain, high_gain) <= 0:
+                            continue
+                        alpha_j_new = H if high_gain > low_gain else L
 
-                    # Update alpha j
-                    alpha_j_new = (
-                        alpha_j_old
-                        - y[j] * (error_i - error_j) / eta
-                    )
-
-                    alpha_j_new = np.clip(
-                        alpha_j_new,
-                        L,
-                        H
-                    )
-
-                    if abs(
-                        alpha_j_new - alpha_j_old
-                    ) < self.epsilon:
+                    if abs(alpha_j_new - alpha_j_old) < epsilon:
                         continue
 
                     # Update alpha i
@@ -287,7 +288,7 @@ class KernelSVM:
 
         # Identify dual support vectors
         self.support_vector_indices = np.where(
-            self.alphas > self.epsilon
+            self.alphas > epsilon
         )[0]
 
         # Optimization diagnostics
@@ -306,14 +307,14 @@ class KernelSVM:
 
         for i in range(n_samples):
 
-            if self.alphas[i] < self.epsilon:
+            if self.alphas[i] < epsilon:
 
                 violations[i] = max(
                     0,
                     1 - functional_margins[i]
                 )
 
-            elif self.alphas[i] > self.C - self.epsilon:
+            elif self.alphas[i] > self.C - epsilon:
 
                 violations[i] = max(
                     0,
